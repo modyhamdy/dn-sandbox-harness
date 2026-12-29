@@ -56,7 +56,9 @@ jobs:
       - name: unelevated-context-standard-user
         shell: powershell
         run: |
-          # a genuinely non-elevated context: a local standard user, S4U, RunLevel Limited, non-interactive session.
+          # a genuinely non-elevated context: a local standard user + a scheduled task with RunLevel Limited.
+          # S4U gave NO_OUTPUT on the first attempt (the task never ran), so this uses a password logon and keeps the
+          # child inside the user's own folder with an explicit ACL, then prints the task's own result codes.
           $ErrorActionPreference = 'Continue'
           $u = 'dnprobe'
           $pw = 'DnProbe-2026x!'
@@ -64,15 +66,22 @@ jobs:
           (& net.exe localgroup Users $u /add) 2>&1 | Out-String
           $outDir = "C:\Users\$u\AppData\Local\Temp"
           New-Item -ItemType Directory -Path $outDir -Force | Out-Null
-          $outF = Join-Path $outDir 'unelev-out.txt'
-          $child = Join-Path $env:GITHUB_WORKSPACE 'tests\unelevated-child.js'
+          $child = Join-Path $outDir 'child.js'
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'tests\unelevated-child.js') $child -Force
           $nodeExe = (Get-Command node).Source
-          $act = New-ScheduledTaskAction -Execute $nodeExe -Argument "`"$child`" `"$outF`""
-          $pri = New-ScheduledTaskPrincipal -UserId $u -LogonType S4U -RunLevel Limited
-          Register-ScheduledTask -TaskName dn-unelev -Action $act -Principal $pri -Force | Out-Null
-          Start-ScheduledTask -TaskName dn-unelev
+          (& icacls.exe $outDir /grant "${u}:(OI)(CI)F") 2>&1 | Out-String
+          (& icacls.exe $child /grant "${u}:F") 2>&1 | Out-String
+          $outF = Join-Path $outDir 'unelev-out.txt'
+          $act = New-ScheduledTaskAction -Execute $nodeExe -Argument "`"$child`" `"$outF`"" -WorkingDirectory $outDir
+          $pri = New-ScheduledTaskPrincipal -UserId $u -LogonType Password -RunLevel Limited
+          $reg = Register-ScheduledTask -TaskName dn-unelev2 -Action $act -Principal $pri -User $u -Password $pw -Force 2>&1
+          "REGISTER=$($reg | Out-String)"
+          $st = Start-ScheduledTask -TaskName dn-unelev2 2>&1
+          "START=$($st | Out-String)"
           $deadline = (Get-Date).AddSeconds(180)
           while (-not (Test-Path $outF) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 3 }
-          if (Test-Path $outF) { Get-Content $outF } else { $i = Get-ScheduledTaskInfo -TaskName dn-unelev; "UNELEV RESULT=NO_OUTPUT lastTaskResult=$($i.LastTaskResult)" }
+          $info = Get-ScheduledTaskInfo -TaskName dn-unelev2
+          "TASK lastRunTime=$($info.LastRunTime) lastTaskResult=$($info.LastTaskResult) missedRuns=$($info.NumberOfMissedRuns)"
+          if (Test-Path $outF) { Get-Content $outF } else { "UNELEV RESULT=NO_OUTPUT lastTaskResult=$($info.LastTaskResult)" }
           (& net.exe user $u /delete) 2>&1 | Out-String
           exit 0
