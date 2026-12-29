@@ -105,3 +105,28 @@ jobs:
           Start-Process -FilePath $nodeExe -ArgumentList "`"$child`" `"$out2`" --data-dir=C:\dn-custom-data" -Verb RunAs -Wait -WindowStyle Hidden
           if (Test-Path $out2) { Get-Content $out2 } else { "case2 NO_OUTPUT" }
           exit 0
+      - name: limited-context-schtasks
+        shell: powershell
+        run: |
+          # attempt 3, with schtasks instead of the PowerShell cmdlets and a known password for the local user.
+          # Last attempt: if it fails the item closes as "not measured".
+          $ErrorActionPreference = 'Continue'
+          $u = 'dnprobe'
+          $pw = 'DnProbe-2026x!'
+          (& net.exe user $u $pw /add /passwordchg:no) 2>&1 | Out-String
+          (& net.exe localgroup Users $u /add) 2>&1 | Out-String
+          New-Item -ItemType Directory -Path 'C:\ProgramData\dn-probe' -Force | Out-Null
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'tests\limited-context-child.js') 'C:\ProgramData\dn-probe\child.js' -Force
+          (& icacls.exe 'C:\ProgramData\dn-probe' /grant "${u}:(OI)(CI)M") 2>&1 | Out-String
+          (& icacls.exe 'C:\ProgramData\dn-probe\child.js' /grant "${u}:R") 2>&1 | Out-String
+          $nodeExe = (Get-Command node).Source
+          $tr = "`"$nodeExe`" `"C:\ProgramData\dn-probe\child.js`""
+          (& schtasks.exe /create /TN dnprobe /TR $tr /SC ONCE /ST 23:59 /RU $u /RP $pw /RL LIMITED /F) 2>&1 | Out-String
+          (& schtasks.exe /run /TN dnprobe) 2>&1 | Out-String
+          $outF = 'C:\ProgramData\dn-probe\out.txt'
+          $deadline = (Get-Date).AddSeconds(150)
+          while (-not (Test-Path $outF) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 3 }
+          if (Test-Path $outF) { Get-Content $outF } else { (& schtasks.exe /query /TN dnprobe /V /FO LIST) 2>&1 | Select-String -Pattern 'Result|Status|Last Run' | Out-String }
+          (& schtasks.exe /delete /TN dnprobe /F) 2>&1 | Out-String
+          (& net.exe user $u /delete) 2>&1 | Out-String
+          exit 0
