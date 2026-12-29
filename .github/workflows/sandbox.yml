@@ -1,0 +1,54 @@
+name: sandbox
+# 2026-12-29: public harness for app/sandbox.js only. No program code, no update logic, no binary, no secrets.
+# Two things in one run:
+#   unit              - the sandbox module's behaviour (signed grant, forged sig, expiry, rootKey, replay, junction)
+#   windows-contexts  - the same runner measured as the elevated runner user, then through `runas /trustlevel:0x20000`
+#                       (limited token = the context a normal user has, where elevation has to raise a prompt).
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: sandbox unit tests
+        shell: bash
+        run: node tests/sandbox-public.test.js
+  windows-contexts:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: elevated-context
+        shell: powershell
+        run: |
+          $p = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+          "ELEVATED whoami=$(whoami)"
+          "ELEVATED EnableLUA=$($p.EnableLUA) ConsentPromptBehaviorAdmin=$($p.ConsentPromptBehaviorAdmin) PromptOnSecureDesktop=$($p.PromptOnSecureDesktop)"
+          ((whoami /groups) | Select-String -Pattern 'Mandatory Level' | Out-String).Trim()
+          exit 0
+      - name: unelevated-context
+        shell: powershell
+        run: |
+          $outF = Join-Path $env:RUNNER_TEMP 'unelev-out.txt'
+          $child = Join-Path $env:GITHUB_WORKSPACE 'tests\unelevated-child.js'
+          if (Test-Path $outF) { Remove-Item $outF -Force }
+          $nodeExe = (Get-Command node).Source
+          & runas.exe /trustlevel:0x20000 "`"$nodeExe`" `"$child`" `"$outF`""
+          "runas_launch_exit=$LASTEXITCODE"
+          $deadline = (Get-Date).AddSeconds(150)
+          while (-not (Test-Path $outF) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 3 }
+          if (Test-Path $outF) { Get-Content $outF } else { "UNELEV RESULT=NO_OUTPUT (runas /trustlevel did not run the child)" }
+          exit 0
