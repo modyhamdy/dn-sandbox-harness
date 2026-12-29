@@ -49,7 +49,9 @@ let okNonce=nonce(),okExp=now+60000;
 {const r=run({...base(),DN_SANDBOX_ROOT:root,DN_SANDBOX_SIG:sigFor(rootKey,okExp,okNonce),DN_SANDBOX_EXP:String(okExp),DN_SANDBOX_NONCE:okNonce});
  const j=r.out?JSON.parse(r.out):{};
  rec('valid-grant',r.code===0&&j.active===true&&j.regRoot==='-',`exit=${r.code} active=${j.active} regRoot=${JSON.stringify(j.regRoot)}`);
- rec('valid-grant-env',!!(j.env&&j.env.ProgramData&&j.env.ProgramData.startsWith(root)),`env.ProgramData=${j.env&&j.env.ProgramData}`);
+ const norm=p=>{try{return (fs.realpathSync.native||fs.realpathSync)(p)}catch(e){return p}};
+ const envPd=j.env&&j.env.ProgramData;
+ rec('valid-grant-env',!!envPd&&path.resolve(norm(envPd))===path.join(path.resolve(norm(root)),'ProgramData'),`env.ProgramData=${envPd} normalised_root=${norm(root)}`);
  rec('consumption-written',fs.existsSync(path.join(root,'sandbox-used.json')),`sandbox-used.json=${fs.existsSync(path.join(root,'sandbox-used.json'))}`)}
 
 {const r=run({...base(),DN_SANDBOX_ROOT:root,DN_SANDBOX_SIG:sigFor(rootKey,okExp,okNonce),DN_SANDBOX_EXP:String(okExp),DN_SANDBOX_NONCE:okNonce});
@@ -61,7 +63,10 @@ let okNonce=nonce(),okExp=now+60000;
 
 {const n=nonce(),e=now+60000;const raw=process.platform==='win32'?(root.toUpperCase()+path.sep):(root+path.sep);
  const r=run({...base(),DN_SANDBOX_ROOT:raw,DN_SANDBOX_SIG:sigFor(rootKey,e,n),DN_SANDBOX_EXP:String(e),DN_SANDBOX_NONCE:n});
- rec('rootkey-normalised',r.code===0,`raw=${raw} exit=${r.code} err=${r.err.slice(0,70)}`)}
+ rec('rootkey-normalised',r.code===0,`raw=${raw} exit=${r.code} err=${r.err.slice(0,70)}`);
+ const resolved=process.platform==='win32'?path.resolve(raw).toLowerCase():path.resolve(raw);
+ const normRoot=process.platform==='win32'?path.resolve((fs.realpathSync.native||fs.realpathSync)(root)).toLowerCase():path.resolve(root);
+ note('rootkey-8.3-shortname',`signed_key=${rootKey} resolve_raw_key=${resolved} realpath_key=${normRoot} same=${resolved===normRoot}`)}
 
 {const inside=path.join(root,'ProgramData','DigitalNerve');
  const code=`const s=require(${JSON.stringify(path.join(dir,'sandbox.js'))});s.verify(${JSON.stringify(root)},[${JSON.stringify(inside)}],'t');console.log('INSIDE-OK')`;

@@ -39,10 +39,11 @@ jobs:
           "ELEVATED EnableLUA=$($p.EnableLUA) ConsentPromptBehaviorAdmin=$($p.ConsentPromptBehaviorAdmin) PromptOnSecureDesktop=$($p.PromptOnSecureDesktop)"
           ((whoami /groups) | Select-String -Pattern 'Mandatory Level' | Out-String).Trim()
           exit 0
-      - name: unelevated-context
+      - name: runas-trustlevel-attempt
         shell: powershell
         run: |
-          $outF = Join-Path $env:RUNNER_TEMP 'unelev-out.txt'
+          # measured 2026-12-29: /trustlevel:0x20000 did NOT lower the token on this image (child stayed High IL)
+          $outF = Join-Path $env:RUNNER_TEMP 'trustlevel-out.txt'
           $child = Join-Path $env:GITHUB_WORKSPACE 'tests\unelevated-child.js'
           if (Test-Path $outF) { Remove-Item $outF -Force }
           $nodeExe = (Get-Command node).Source
@@ -50,5 +51,28 @@ jobs:
           "runas_launch_exit=$LASTEXITCODE"
           $deadline = (Get-Date).AddSeconds(150)
           while (-not (Test-Path $outF) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 3 }
-          if (Test-Path $outF) { Get-Content $outF } else { "UNELEV RESULT=NO_OUTPUT (runas /trustlevel did not run the child)" }
+          if (Test-Path $outF) { Get-Content $outF } else { "TRUSTLEVEL RESULT=NO_OUTPUT" }
+          exit 0
+      - name: unelevated-context-standard-user
+        shell: powershell
+        run: |
+          # a genuinely non-elevated context: a local standard user, S4U, RunLevel Limited, non-interactive session.
+          $ErrorActionPreference = 'Continue'
+          $u = 'dnprobe'
+          $pw = 'DnProbe-2026x!'
+          (& net.exe user $u $pw /add) 2>&1 | Out-String
+          (& net.exe localgroup Users $u /add) 2>&1 | Out-String
+          $outDir = "C:\Users\$u\AppData\Local\Temp"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $outF = Join-Path $outDir 'unelev-out.txt'
+          $child = Join-Path $env:GITHUB_WORKSPACE 'tests\unelevated-child.js'
+          $nodeExe = (Get-Command node).Source
+          $act = New-ScheduledTaskAction -Execute $nodeExe -Argument "`"$child`" `"$outF`""
+          $pri = New-ScheduledTaskPrincipal -UserId $u -LogonType S4U -RunLevel Limited
+          Register-ScheduledTask -TaskName dn-unelev -Action $act -Principal $pri -Force | Out-Null
+          Start-ScheduledTask -TaskName dn-unelev
+          $deadline = (Get-Date).AddSeconds(180)
+          while (-not (Test-Path $outF) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 3 }
+          if (Test-Path $outF) { Get-Content $outF } else { $i = Get-ScheduledTaskInfo -TaskName dn-unelev; "UNELEV RESULT=NO_OUTPUT lastTaskResult=$($i.LastTaskResult)" }
+          (& net.exe user $u /delete) 2>&1 | Out-String
           exit 0
