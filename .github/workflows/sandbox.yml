@@ -85,3 +85,23 @@ jobs:
           if (Test-Path $outF) { Get-Content $outF } else { "UNELEV RESULT=NO_OUTPUT lastTaskResult=$($info.LastTaskResult)" }
           (& net.exe user $u /delete) 2>&1 | Out-String
           exit 0
+      - name: dn-data-dir-across-uac
+        shell: powershell
+        run: |
+          # The root cause of the DN_DATA_DIR update bug: a child started through the UAC boundary does not inherit
+          # the parent's environment, so a custom data directory is lost. Case 1 measures that. Case 2 measures the
+          # proposed fix: pass the path explicitly on the command line instead of relying on the environment.
+          $env:DN_DATA_DIR = 'C:\dn-custom-data'
+          $child = Join-Path $env:GITHUB_WORKSPACE 'tests\uac-env-child.js'
+          $nodeExe = (Get-Command node).Source
+          $out1 = Join-Path $env:RUNNER_TEMP 'uac-env-1.txt'
+          $out2 = Join-Path $env:RUNNER_TEMP 'uac-env-2.txt'
+          if (Test-Path $out1) { Remove-Item $out1 -Force }
+          if (Test-Path $out2) { Remove-Item $out2 -Force }
+          "--- case 1: environment only, through RunAs"
+          Start-Process -FilePath $nodeExe -ArgumentList "`"$child`" `"$out1`"" -Verb RunAs -Wait -WindowStyle Hidden
+          if (Test-Path $out1) { Get-Content $out1 } else { "case1 NO_OUTPUT" }
+          "--- case 2: explicit --data-dir on the command line, through RunAs"
+          Start-Process -FilePath $nodeExe -ArgumentList "`"$child`" `"$out2`" --data-dir=C:\dn-custom-data" -Verb RunAs -Wait -WindowStyle Hidden
+          if (Test-Path $out2) { Get-Content $out2 } else { "case2 NO_OUTPUT" }
+          exit 0
